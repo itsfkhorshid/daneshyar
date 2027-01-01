@@ -12,10 +12,12 @@ services:
       - key: PYTHON_VERSION
         value: 3.12.8
       - key: AI_PROVIDER
-        value: gemini
-      - key: GEMINI_MODEL
-        value: gemini-3.5-flash-lite
-      - key: GEMINI_API_KEY
+        value: gapgpt
+      - key: GAPGPT_BASE_URL
+        value: https://api.gapgpt.ir/v1
+      - key: GAPGPT_MODEL
+        value: gapgpt/deepseek-v4.1-flash
+      - key: GAPGPT_API_KEY
         sync: false
       - key: CORS_ORIGINS
         value: "*"

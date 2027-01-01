@@ -20,8 +20,11 @@ load_dotenv(ROOT / "backend" / ".env")
 FRONTEND_DIR = ROOT / "frontend"
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_EXTRACTED_CHARS = 180_000
+AI_PROVIDER = os.getenv("AI_PROVIDER", "gapgpt").lower().strip()
+GAPGPT_API_KEY = os.getenv("GAPGPT_API_KEY", "").strip()
+GAPGPT_BASE_URL = os.getenv("GAPGPT_BASE_URL", "https://api.gapgpt.ir/v1").rstrip("/")
+GAPGPT_MODEL = os.getenv("GAPGPT_MODEL", "gapgpt/deepseek-v4.1-flash")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-AI_PROVIDER = os.getenv("AI_PROVIDER", "gemini").lower().strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:4b")
@@ -206,36 +209,94 @@ async def call_llm(system_prompt: str, user_prompt: str, temperature: float = 0.
                 return response.json().get("message", {}).get("content", "")
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=503, detail=f"اتصال به Ollama برقرار نشد: {exc}") from exc
-    if not GEMINI_API_KEY:
-        raise HTTPException(status_code=503, detail="کلید GEMINI_API_KEY روی Backend تنظیم نشده است. برای حالت AI یا ترکیبی، کلید رایگان Google AI Studio را در متغیر محیطی Backend وارد کن؛ حالت فقط منابع به کلید AI نیاز ندارد.")
-    generation_config = {"temperature": temperature, "maxOutputTokens": max_tokens}
-    if json_output:
-        generation_config["responseMimeType"] = "application/json"
-    payload = {
-        "system_instruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": generation_config,
-    }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-    try:
-        async with httpx.AsyncClient(timeout=180) as client:
-            response = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload)
-            if response.status_code >= 400:
-                try:
-                    detail = response.json().get("error", {}).get("message", response.text[:500])
-                except Exception:
-                    detail = response.text[:500]
-                raise HTTPException(status_code=502, detail=f"خطای Gemini API: {detail}")
-            data = response.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                raise HTTPException(status_code=502, detail="مدل پاسخی تولید نکرد؛ احتمالاً سهمیهٔ رایگان یا فیلتر محتوا محدود شده است.")
-            parts = candidates[0].get("content", {}).get("parts", [])
-            return "\n".join(p.get("text", "") for p in parts if p.get("text"))
-    except httpx.TimeoutException as exc:
-        raise HTTPException(status_code=504, detail="پاسخ مدل بیش از زمان مجاز طول کشید. دوباره تلاش کن یا تعداد جلسه/بخش‌ها را کمتر کن.") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"ارتباط با Gemini برقرار نشد: {exc}") from exc
+
+    if AI_PROVIDER == "gapgpt":
+        if not GAPGPT_API_KEY:
+            raise HTTPException(
+                status_code=503,
+                detail="کلید GAPGPT_API_KEY در تنظیمات Backend ثبت نشده است. برای فعال‌سازی هوش مصنوعی، کلید API گپ‌جی‌پی‌تی را در Environment رندر ذخیره کنید؛ حالت فقط منابع مستقل از AI کار می‌کند.",
+            )
+        payload = {
+            "model": GAPGPT_MODEL,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=180) as client:
+                response = await client.post(
+                    f"{GAPGPT_BASE_URL}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {GAPGPT_API_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+                if response.status_code >= 400:
+                    try:
+                        error_data = response.json()
+                        detail = error_data.get("error", {}).get("message") or error_data.get("message") or response.text[:500]
+                    except Exception:
+                        detail = response.text[:500]
+                    if response.status_code in (401, 403):
+                        raise HTTPException(status_code=502, detail="احراز هویت GapGPT ناموفق بود؛ کلید API یا دسترسی مدل را در پنل GapGPT بررسی کنید.")
+                    if response.status_code == 429:
+                        raise HTTPException(status_code=503, detail="سهمیه یا اعتبار API گپ‌جی‌پی‌تی کافی نیست یا محدودیت نرخ درخواست فعال شده است.")
+                    raise HTTPException(status_code=502, detail=f"خطای GapGPT API ({response.status_code}): {str(detail)[:500]}")
+                data = response.json()
+                choices = data.get("choices") or []
+                if not choices:
+                    raise HTTPException(status_code=502, detail="GapGPT پاسخی برنگرداند؛ وضعیت اعتبار و دسترسی مدل را بررسی کنید.")
+                content = (choices[0].get("message") or {}).get("content", "")
+                if isinstance(content, list):
+                    content = "\\n".join(
+                        str(part.get("text", "")) for part in content
+                        if isinstance(part, dict) and part.get("text")
+                    )
+                if not isinstance(content, str) or not content.strip():
+                    raise HTTPException(status_code=502, detail="پاسخ GapGPT خالی یا در قالب پشتیبانی‌نشده بود.")
+                return content
+        except httpx.TimeoutException as exc:
+            raise HTTPException(status_code=504, detail="پاسخ مدل بیش از زمان مجاز طول کشید؛ دوباره تلاش کنید.") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"ارتباط با GapGPT برقرار نشد: {exc}") from exc
+
+    if AI_PROVIDER == "gemini":
+        if not GEMINI_API_KEY:
+            raise HTTPException(status_code=503, detail="کلید GEMINI_API_KEY روی Backend تنظیم نشده است.")
+        generation_config = {"temperature": temperature, "maxOutputTokens": max_tokens}
+        if json_output:
+            generation_config["responseMimeType"] = "application/json"
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": generation_config,
+        }
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+        try:
+            async with httpx.AsyncClient(timeout=180) as client:
+                response = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload)
+                if response.status_code >= 400:
+                    try:
+                        detail = response.json().get("error", {}).get("message", response.text[:500])
+                    except Exception:
+                        detail = response.text[:500]
+                    raise HTTPException(status_code=502, detail=f"خطای Gemini API: {detail}")
+                data = response.json()
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    raise HTTPException(status_code=502, detail="مدل پاسخی تولید نکرد؛ احتمالاً سهمیه یا فیلتر محتوا محدود شده است.")
+                parts = candidates[0].get("content", {}).get("parts", [])
+                return "\\n".join(p.get("text", "") for p in parts if p.get("text"))
+        except httpx.TimeoutException as exc:
+            raise HTTPException(status_code=504, detail="پاسخ مدل بیش از زمان مجاز طول کشید.") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"ارتباط با Gemini برقرار نشد: {exc}") from exc
+
+    raise HTTPException(status_code=503, detail=f"ارائه‌دهندهٔ AI ناشناخته است: {AI_PROVIDER}")
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -301,12 +362,22 @@ def build_resource_outline(req: CourseRequest) -> dict[str, Any]:
 
 @app.get("/api/health")
 async def health():
+    selected_model = (
+        OLLAMA_MODEL if AI_PROVIDER == "ollama"
+        else GAPGPT_MODEL if AI_PROVIDER == "gapgpt"
+        else GEMINI_MODEL
+    )
+    configured = (
+        AI_PROVIDER == "ollama"
+        or (AI_PROVIDER == "gapgpt" and bool(GAPGPT_API_KEY))
+        or (AI_PROVIDER == "gemini" and bool(GEMINI_API_KEY))
+    )
     return {
         "ok": True,
         "service": "daneshyar-api",
         "provider": AI_PROVIDER,
-        "model": OLLAMA_MODEL if AI_PROVIDER == "ollama" else GEMINI_MODEL,
-        "ai_configured": bool(AI_PROVIDER == "ollama" or GEMINI_API_KEY),
+        "model": selected_model,
+        "ai_configured": configured,
         "resource_only_available": True,
         "supported_files": ["txt", "md", "csv", "pdf", "docx", "pptx"],
     }

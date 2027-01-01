@@ -22,11 +22,12 @@
 
 برای فعال‌کردن تولید محتوای مبتنی بر AI، متغیرهای محیطی زیر را در Render تنظیم کنید:
 
-- `AI_PROVIDER=gemini`
-- `GEMINI_MODEL=gemini-3.5-flash-lite`
-- `GEMINI_API_KEY` — کلید API از Google AI Studio
+- `AI_PROVIDER=gapgpt`
+- `GAPGPT_BASE_URL=https://api.gapgpt.ir/v1`
+- `GAPGPT_MODEL=gapgpt/deepseek-v4.1-flash`
+- `GAPGPT_API_KEY` — کلید API ساخته‌شده در پنل توسعه‌دهندگان GapGPT
 
-کلید API را در GitHub یا Frontend قرار ندهید. بدون کلید AI، حالت «فقط منابع» همچنان قابل استفاده است؛ حالت‌های AI و ترکیبی تا تنظیم کلید فعال نمی‌شوند.
+Backend از API سازگار با OpenAI گپ‌جی‌پی‌تی استفاده می‌کند. کلید API را در GitHub یا Frontend قرار ندهید؛ فقط در Environment سرویس Render ذخیره کنید. بدون کلید AI، حالت «فقط منابع» همچنان قابل استفاده است؛ حالت‌های AI و ترکیبی تا تنظیم کلید فعال نمی‌شوند. برای بازگشت اختیاری به Gemini، `AI_PROVIDER=gemini` و `GEMINI_API_KEY` را تنظیم کنید.
 
 ## منابع فایل
 
